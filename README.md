@@ -12,12 +12,12 @@ It runs on your own machine. Analysis, planning and review use a local model thr
 | -------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | Analyze  | Line and import counts, language, complexity, key patterns, effort estimate                                | Patterns that matter for your goal, and a short summary  |
 | Plan     | Matching the file names in the plan to your uploaded paths                                                 | The ordered steps, based on each file's imports and first lines |
-| Rewrite  | New file names for TypeScript goals, stripping markdown from the answer, rejecting empty or cut off output | The new file contents                                    |
+| Rewrite  | New file names for TypeScript goals, chosen after seeing the output, stripping markdown from the answer, rejecting empty or cut off output | The new file contents                                    |
 | Validate | Syntax check, leftover pattern rules, pass or fail, score                                                  | Optional notes                                           |
 
 Files are rewritten one at a time. If one fails, the others carry on and you can retry it. Cancel stops the current request and the run.
 
-Files are renamed (`.js` to `.ts`, `.jsx` to `.tsx`, `.mjs` to `.mts`, `.cjs` to `.cts`) only when the goal points to TypeScript, for example "to TypeScript" or "into TS". A file keeps its name if the new one belongs to another uploaded file.
+Files are renamed only when the goal points to TypeScript, for example "to TypeScript" or "into TS": `.js` to `.ts`, `.jsx` to `.tsx`, `.mjs` to `.mts` and `.cjs` to `.cts`. A `.js` file whose rewritten code contains JSX becomes `.tsx` instead. A file keeps its name if the new one belongs to another file.
 
 ## Providers and privacy
 
@@ -155,7 +155,6 @@ examples/legacy-app/      sample input
 
 - Small local models make mistakes. Review every rewritten file before using it.
 - The syntax check does not check types, and nothing runs or tests the migrated code.
-- A `.js` file that contains JSX is renamed to `.ts`, not `.tsx`, and will fail the syntax check.
 - Files are rewritten one at a time, and each rewrite sees only its own file and the plan notes, so imports between files can drift.
 - Every uploaded file is rewritten, including JSON, CSS and Markdown.
 - Renaming a file does not update configuration such as `package.json` entry points.

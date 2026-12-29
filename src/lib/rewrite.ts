@@ -19,7 +19,8 @@ export type RewriteResponse = Omit<RewriteRecord, "status" | "error">;
 
 type RunOptions = {
   targets: SourceFile[];
-  allPaths: string[];
+  /** Uploaded paths plus the new paths of files rewritten earlier. */
+  takenPaths: string[];
   provider: ProviderId;
   signal: AbortSignal;
   rewrite: (file: SourceFile, signal: AbortSignal) => Promise<RewriteResponse>;
@@ -32,7 +33,9 @@ type RunOptions = {
  * on; cancelling or hitting the rate limit stops it.
  */
 export async function runRewrites(options: RunOptions): Promise<void> {
-  const { targets, allPaths, provider, signal, rewrite, onStart, onRecord } = options;
+  const { targets, takenPaths, provider, signal, rewrite, onStart, onRecord } = options;
+
+  const taken = new Set(takenPaths);
 
   for (const [index, file] of targets.entries()) {
     if (signal.aborted) return;
@@ -40,11 +43,9 @@ export async function runRewrites(options: RunOptions): Promise<void> {
 
     try {
       const response = await rewrite(file, signal);
-      onRecord({
-        ...response,
-        path: avoidCollision(file.path, response.path, allPaths),
-        status: "done",
-      });
+      const path = avoidCollision(file.path, response.path, taken);
+      taken.add(path);
+      onRecord({ ...response, path, status: "done" });
     } catch (error) {
       onRecord({
         originalPath: file.path,

@@ -17,13 +17,24 @@ export function targetsTypeScript(goal: string): boolean {
 }
 
 /**
- * Returns the path the rewritten file should be written to.
+ * True when a TypeScript goal gives this file a new extension.
  */
-export function renamedPath(path: string, goal: string): string {
-  if (!targetsTypeScript(goal)) {
+export function isRenameCandidate(path: string, goal: string): boolean {
+  return targetsTypeScript(goal) && /\.(js|jsx|mjs|cjs)$/i.test(path);
+}
+
+/**
+ * Returns the path the rewritten file should be written to. A .js file whose
+ * rewrite contains JSX has to become .tsx to be valid TypeScript.
+ */
+export function renamedPath(path: string, goal: string, hasJsx = false): string {
+  if (!isRenameCandidate(path, goal)) {
     return path;
   }
-  return path.replace(/\.(js|jsx|mjs|cjs)$/i, (_, ext: string) => `.${RENAMES[ext.toLowerCase()]}`);
+  return path.replace(/\.(js|jsx|mjs|cjs)$/i, (_, ext: string) => {
+    const from = ext.toLowerCase();
+    return `.${from === "js" && hasJsx ? "tsx" : RENAMES[from]}`;
+  });
 }
 
 /**

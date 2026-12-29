@@ -19,13 +19,13 @@ const response = (originalPath: string, path = originalPath): RewriteResponse =>
 
 async function run(
   rewrite: (path: string, controller: AbortController) => Promise<RewriteResponse>,
-  allPaths = files.map((file) => file.path),
+  takenPaths = files.map((file) => file.path),
 ) {
   const controller = new AbortController();
   const records: RewriteRecord[] = [];
   await runRewrites({
     targets: files,
-    allPaths,
+    takenPaths,
     provider: "ollama",
     signal: controller.signal,
     rewrite: (file) => rewrite(file.path, controller),
@@ -59,6 +59,11 @@ describe("runRewrites", () => {
       throw new RequestError("Rewrite limit reached.", 429);
     });
     expect(records).toHaveLength(1);
+  });
+
+  it("does not give two rewrites the same new name", async () => {
+    const records = await run(async (path) => response(path, "same.tsx"));
+    expect(records.map((record) => record.path)).toEqual(["same.tsx", "b.js", "c.js"]);
   });
 
   it("does not rename onto another uploaded file", async () => {

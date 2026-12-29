@@ -10,10 +10,11 @@ import {
 } from "@/lib/api/respond";
 import { rateLimitPerHour } from "@/lib/config";
 import { baseName } from "@/lib/files";
+import { containsJsx } from "@/lib/jsx";
 import { cleanCode } from "@/lib/llm/clean";
 import { getProvider } from "@/lib/llm";
 import { LlmError, PROVIDER_IDS } from "@/lib/llm/types";
-import { renamedPath } from "@/lib/rename";
+import { isRenameCandidate, renamedPath } from "@/lib/rename";
 
 const requestSchema = z.object({
   path: z.string(),
@@ -44,13 +45,16 @@ export async function POST(request: Request): Promise<NextResponse> {
       return response;
     }
 
-    const newPath = renamedPath(path, migrationGoal);
     const provider = getProvider(body.provider);
 
     const answer = await provider.generate({
       prompt: `Rewrite this file for the following goal: ${JSON.stringify(migrationGoal)}
 
-File: ${path}${newPath === path ? "" : ` (will be saved as ${newPath})`}
+File: ${path}${
+        isRenameCandidate(path, migrationGoal)
+          ? " (it will become a TypeScript file; the extension is chosen after the rewrite)"
+          : ""
+      }
 Plan notes: ${context || "none"}
 
 \`\`\`
@@ -73,7 +77,7 @@ Reply with the complete rewritten file and nothing else: no explanations and no 
     return NextResponse.json({
       originalPath: path,
       originalName: baseName(path),
-      path: newPath,
+      path: renamedPath(path, migrationGoal, containsJsx(rewrittenCode)),
       rewrittenCode,
       provider: provider.id,
       model: provider.model,

@@ -64,7 +64,16 @@ export default function RewritePage() {
 
     await runRewrites({
       targets,
-      allPaths: files.map((file) => file.path),
+      takenPaths: [
+        ...files.map((file) => file.path),
+        ...Object.values(rewrites)
+          .filter(
+            (record) =>
+              record.status === "done" &&
+              !targets.some((target) => target.path === record.originalPath),
+          )
+          .map((record) => record.path),
+      ],
       provider: activeProvider,
       signal: abort.signal,
       rewrite: (file, signal) => {

@@ -5,6 +5,7 @@ import { POST as plan } from "@/app/api/plan/route";
 import { GET as providers } from "@/app/api/providers/route";
 import { POST as validate } from "@/app/api/validate/route";
 import { resetRateLimit } from "@/lib/api/rateLimit";
+import { buildZip } from "@/lib/export/zip";
 import { TRUNCATED_MESSAGE } from "@/lib/llm/types";
 
 const fetchMock = vi.fn();
@@ -165,6 +166,48 @@ describe("migrate", () => {
     for (let i = 0; i < 5; i += 1) {
       expect((await migrate(post(rewrite))).status).toBe(200);
     }
+  });
+});
+
+describe("a .js file with JSX", () => {
+  const component = "export const A = (p: { n: string }) => <div>{p.n}</div>;";
+  const source = {
+    path: "app/A.js",
+    content: "export const A = (p) => <div>{p.n}</div>;",
+  };
+
+  it("is renamed to .tsx and passes validation and export", async () => {
+    fetchMock.mockResolvedValueOnce(ollamaSays(component));
+    const rewritten = await (await migrate(post({ ...source, migrationGoal: goal }))).json();
+    expect(rewritten.path).toBe("app/A.tsx");
+    const prompt = JSON.parse(fetchMock.mock.calls[0][1].body).prompt;
+    expect(prompt).toContain("extension is chosen after the rewrite");
+    expect(prompt).not.toContain("saved as");
+
+    fetchMock.mockResolvedValue(ollamaSays({ issues: [] }));
+    const result = await (
+      await validate(
+        post({
+          path: rewritten.path,
+          originalPath: rewritten.originalPath,
+          originalContent: source.content,
+          rewrittenContent: rewritten.rewrittenCode,
+          migrationGoal: goal,
+        }),
+      )
+    ).json();
+    expect(result).toMatchObject({ path: "app/A.tsx", passed: true, score: 100 });
+
+    const zip = buildZip({
+      migrationGoal: goal,
+      files: [source],
+      skipped: [],
+      rewrites: { [source.path]: { ...rewritten, status: "done" } },
+      validations: { [source.path]: result },
+      analysisResult: null,
+      migrationPlan: null,
+    });
+    expect(Object.keys(zip.files)).toContain("app/A.tsx");
   });
 });
 
