@@ -32,5 +32,5 @@ export function claudeConfig() {
 }
 
 export function rateLimitPerHour(): number {
-  return positiveInt("RATE_LIMIT_PER_HOUR", 30);
+  return positiveInt("RATE_LIMIT_PER_HOUR", 60);
 }

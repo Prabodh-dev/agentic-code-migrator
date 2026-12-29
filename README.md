@@ -26,7 +26,7 @@ Files are renamed (`.js` to `.ts`, `.jsx` to `.tsx`, `.mjs` to `.mts`, `.cjs` to
 
 The browser keeps your files and results in `sessionStorage` so a reload does not lose them. They are cleared when you finish or close the tab.
 
-The app is meant to run on your own machine. **Hosting it publicly is not supported**: the API routes have no sign-in, so anyone who can reach them can use your model and your API key. The rewrite route has a simple in-memory rate limit, which is not a substitute for authentication.
+The app is meant to run on your own machine. **Hosting it publicly is not supported**: the API routes have no sign-in, so anyone who can reach them can use your model and your API key. Claude rewrites have a simple in-memory rate limit, which is not a substitute for authentication.
 
 ## Install and run
 
@@ -83,9 +83,9 @@ All are optional.
 | `OLLAMA_NUM_PREDICT`  | `4096`                   | Longest answer in tokens                    |
 | `ANTHROPIC_API_KEY`   | none                     | Enables the Claude option                   |
 | `ANTHROPIC_MODEL`     | `claude-sonnet-5-5`      | Claude model                                |
-| `RATE_LIMIT_PER_HOUR` | `30`                     | Rewrite requests per address per hour       |
+| `RATE_LIMIT_PER_HOUR` | `60`                     | Claude rewrite requests per address per hour |
 
-The rate limit counts one request per file, so raise it if you rewrite more than 30 files within an hour.
+The rate limit applies to Claude only and counts one request per file, including retries, so raise it if you rewrite more than 60 files with Claude within an hour. Ollama rewrites are not limited.
 
 ## Validation
 

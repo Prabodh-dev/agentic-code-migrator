@@ -25,20 +25,24 @@ const requestSchema = z.object({
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const retryAfter = takeToken(clientKey(request.headers), rateLimitPerHour());
+    const body = await readBody(request, requestSchema);
+    const { path, content, migrationGoal, context } = body;
+    assertWithinLimits([{ path, content }]);
+
+    // Only Claude costs money per request, so local rewrites are not limited.
+    const retryAfter =
+      body.provider === "claude"
+        ? takeToken(clientKey(request.headers), rateLimitPerHour())
+        : 0;
     if (retryAfter > 0) {
       const minutes = Math.ceil(retryAfter / 60);
       const response = errorResponse(
         "migrate",
-        new ApiError(`Rewrite limit reached. Try again in ${minutes} minutes.`, 429),
+        new ApiError(`Claude rewrite limit reached. Try again in ${minutes} minutes.`, 429),
       );
       response.headers.set("Retry-After", String(retryAfter));
       return response;
     }
-
-    const body = await readBody(request, requestSchema);
-    const { path, content, migrationGoal, context } = body;
-    assertWithinLimits([{ path, content }]);
 
     const newPath = renamedPath(path, migrationGoal);
     const provider = getProvider(body.provider);

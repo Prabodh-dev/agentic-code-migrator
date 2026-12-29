@@ -159,15 +159,12 @@ describe("migrate", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("limits requests per address", async () => {
+  it("does not limit Ollama rewrites", async () => {
     vi.stubEnv("RATE_LIMIT_PER_HOUR", "2");
-    const send = (ip: string) => migrate(post({}, { "x-forwarded-for": ip }));
-    expect((await send("10.0.0.1")).status).toBe(400);
-    expect((await send("10.0.0.1")).status).toBe(400);
-    const limited = await send("10.0.0.1");
-    expect(limited.status).toBe(429);
-    expect(limited.headers.get("Retry-After")).toBeTruthy();
-    expect((await send("10.0.0.2")).status).toBe(400);
+    fetchMock.mockImplementation(async () => ollamaSays("const a = 1;"));
+    for (let i = 0; i < 5; i += 1) {
+      expect((await migrate(post(rewrite))).status).toBe(200);
+    }
   });
 });
 

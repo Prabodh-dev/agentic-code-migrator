@@ -21,11 +21,11 @@ vi.mock("@anthropic-ai/sdk", async (importOriginal) => {
   return { default: FakeClient };
 });
 
-const rewrite = () =>
+const rewrite = (address = "10.0.0.1") =>
   migrate(
     new Request("http://localhost/api/migrate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-forwarded-for": address },
       body: JSON.stringify({
         path: "a.js",
         content: "var a = 1;",
@@ -77,6 +77,28 @@ describe("Claude provider", () => {
     expect(create.mock.calls[0][0]).toMatchObject({ model: "some-model", max_tokens: 16000 });
     expect(create.mock.calls[0][0]).not.toHaveProperty("temperature");
     expect(construct.mock.calls[0][0]).toMatchObject({ timeout: 240_000, logLevel: "off" });
+  });
+
+  it("limits rewrites per address", async () => {
+    vi.stubEnv("RATE_LIMIT_PER_HOUR", "2");
+    create.mockResolvedValue(reply("const a = 1;"));
+    expect((await rewrite()).status).toBe(200);
+    expect((await rewrite()).status).toBe(200);
+
+    const limited = await rewrite();
+    expect(limited.status).toBe(429);
+    expect(Number(limited.headers.get("Retry-After"))).toBeGreaterThan(0);
+    expect(create).toHaveBeenCalledTimes(2);
+    expect((await rewrite("10.0.0.2")).status).toBe(200);
+  });
+
+  it("allows 60 an hour by default", async () => {
+    vi.stubEnv("RATE_LIMIT_PER_HOUR", "");
+    create.mockResolvedValue(reply("const a = 1;"));
+    for (let i = 0; i < 60; i += 1) {
+      expect((await rewrite()).status).toBe(200);
+    }
+    expect((await rewrite()).status).toBe(429);
   });
 
   it("does not call the API without a key", async () => {
