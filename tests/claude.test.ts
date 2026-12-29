@@ -25,6 +25,7 @@ const rewrite = () =>
   migrate(
     new Request("http://localhost/api/migrate", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         path: "a.js",
         content: "var a = 1;",

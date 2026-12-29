@@ -43,6 +43,12 @@ async function readText(request: Request): Promise<string> {
  * Reads a JSON body with a size cap and validates its shape.
  */
 export async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
+  // Another website can post plain text to localhost without asking. A JSON
+  // content type makes the browser check first, and that check fails.
+  if (!request.headers.get("content-type")?.startsWith("application/json")) {
+    throw new ApiError("Send the request as application/json.", 415);
+  }
+
   const text = await readText(request);
   let value: unknown;
   try {

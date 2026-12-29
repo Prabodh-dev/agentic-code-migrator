@@ -12,7 +12,7 @@ const fetchMock = vi.fn();
 const post = (body: unknown, headers: Record<string, string> = {}) =>
   new Request("http://localhost/api", {
     method: "POST",
-    headers,
+    headers: { "Content-Type": "application/json", ...headers },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
@@ -56,6 +56,12 @@ describe("request limits", () => {
   it("rejects an oversized body", async () => {
     const response = await analyze(post("x".repeat(9 * 1024 * 1024)));
     expect(response.status).toBe(413);
+  });
+
+  it("refuses a body that is not declared as JSON", async () => {
+    const response = await migrate(post(rewrite, { "Content-Type": "text/plain" }));
+    expect(response.status).toBe(415);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("rejects invalid JSON without echoing it", async () => {
