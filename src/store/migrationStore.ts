@@ -1,6 +1,11 @@
 import { create } from "zustand";
-
-export type ComplexityLevel = "low" | "medium" | "high";
+import { createJSONStorage, persist, type StateStorage } from "zustand/middleware";
+import type { AnalysisResult } from "@/lib/analysis/types";
+import type { SourceFile } from "@/lib/files";
+import type { ProviderId } from "@/lib/llm/types";
+import type { RewriteRecord } from "@/lib/rewrite";
+import type { SkippedFile } from "@/lib/upload";
+import type { ValidationResult } from "@/lib/validation/types";
 
 export type MigrationStep = {
   stepNumber: number;
@@ -12,88 +17,124 @@ export type MigrationStep = {
   estimatedTime: string;
 };
 
-export type FileAnalysis = {
-  name: string;
-  language: string;
-  complexity: ComplexityLevel;
-  lines: number;
-  keyPatterns: string[];
-};
-
 export type MigrationPlan = {
   steps: MigrationStep[];
   totalSteps: number;
   overallStrategy: string;
 };
 
-export type UploadedFile = {
-  name: string;
-  content: string;
-  path: string;
-};
-
-export type AnalysisResult = {
-  totalFiles: number;
-  codePatterns: string[];
-  filesAnalyzed: FileAnalysis[];
-  overallComplexity: ComplexityLevel;
-  estimatedEffort: string;
-};
-
-export type AgentPhase =
-  | "idle"
-  | "analyzing"
-  | "planning"
-  | "migrating"
-  | "validating"
-  | "done";
-
-type MigrationStore = {
-  files: UploadedFile[];
+type MigrationData = {
+  files: SourceFile[];
+  skipped: SkippedFile[];
   migrationGoal: string;
-  phase: AgentPhase;
+  provider: ProviderId;
   analysisResult: AnalysisResult | null;
   migrationPlan: MigrationPlan | null;
+  /** Both keyed by the original path. */
+  rewrites: Record<string, RewriteRecord>;
+  validations: Record<string, ValidationResult>;
   agentLog: string[];
-  setFiles: (files: UploadedFile[]) => void;
-  setMigrationGoal: (goal: string) => void;
-  setPhase: (phase: AgentPhase) => void;
+};
+
+type MigrationStore = MigrationData & {
+  /** Set when the session no longer fits in browser storage. */
+  storageFull: boolean;
+  startMigration: (files: SourceFile[], skipped: SkippedFile[], goal: string) => void;
+  setProvider: (provider: ProviderId) => void;
   setAnalysisResult: (result: AnalysisResult | null) => void;
   setMigrationPlan: (plan: MigrationPlan | null) => void;
+  clearRewrites: () => void;
+  saveRewrite: (record: RewriteRecord) => void;
+  clearValidations: () => void;
+  saveValidation: (originalPath: string, result: ValidationResult) => void;
   addLog: (message: string) => void;
   reset: () => void;
 };
 
-/**
- * Returns a timestamp for log entries.
- */
-function getLogTimestamp(): string {
-  return new Date().toLocaleTimeString();
-}
+const STORAGE_KEY = "codeshift-session";
 
-export const useMigrationStore = create<MigrationStore>((set) => ({
+const emptyData: MigrationData = {
   files: [],
+  skipped: [],
   migrationGoal: "",
-  phase: "idle",
+  provider: "ollama",
   analysisResult: null,
   migrationPlan: null,
+  rewrites: {},
+  validations: {},
   agentLog: [],
-  setFiles: (files) => set({ files }),
-  setMigrationGoal: (goal) => set({ migrationGoal: goal }),
-  setPhase: (phase) => set({ phase }),
-  setAnalysisResult: (result) => set({ analysisResult: result }),
-  setMigrationPlan: (plan) => set({ migrationPlan: plan }),
-  addLog: (message) =>
-    set((state) => ({
-      agentLog: [...state.agentLog, `[${getLogTimestamp()}] ${message}`],
-    })),
-  reset: () =>
-    set({
-      files: [],
-      migrationGoal: "",
-      phase: "idle",
-      analysisResult: null,
-      migrationPlan: null,
-      agentLog: [],
+};
+
+/**
+ * sessionStorage that survives a full quota: the stale copy is removed and the
+ * app keeps working from memory.
+ */
+const quotaSafeStorage: StateStorage = {
+  getItem: (name) => sessionStorage.getItem(name),
+  removeItem: (name) => sessionStorage.removeItem(name),
+  setItem: (name, value) => {
+    try {
+      sessionStorage.setItem(name, value);
+    } catch {
+      sessionStorage.removeItem(name);
+      // Guarded, because setting state writes to storage again.
+      if (!useMigrationStore.getState().storageFull) {
+        useMigrationStore.setState({ storageFull: true });
+      }
+    }
+  },
+};
+
+export const useMigrationStore = create<MigrationStore>()(
+  persist(
+    (set) => ({
+      ...emptyData,
+      storageFull: false,
+      startMigration: (files, skipped, migrationGoal) =>
+        set((state) => ({
+          ...emptyData,
+          provider: state.provider,
+          files,
+          skipped,
+          migrationGoal,
+          storageFull: false,
+        })),
+      setProvider: (provider) => set({ provider }),
+      setAnalysisResult: (analysisResult) =>
+        set({ analysisResult, migrationPlan: null, rewrites: {}, validations: {} }),
+      setMigrationPlan: (migrationPlan) => set({ migrationPlan, rewrites: {}, validations: {} }),
+      clearRewrites: () => set({ rewrites: {}, validations: {} }),
+      saveRewrite: (record) =>
+        set((state) => {
+          const validations = { ...state.validations };
+          delete validations[record.originalPath];
+          return { rewrites: { ...state.rewrites, [record.originalPath]: record }, validations };
+        }),
+      clearValidations: () => set({ validations: {} }),
+      saveValidation: (originalPath, result) =>
+        set((state) => ({ validations: { ...state.validations, [originalPath]: result } })),
+      addLog: (message) =>
+        set((state) => ({
+          agentLog: [...state.agentLog, `[${new Date().toLocaleTimeString()}] ${message}`],
+        })),
+      reset: () => set({ ...emptyData, storageFull: false }),
     }),
-}));
+    {
+      name: STORAGE_KEY,
+      storage: createJSONStorage(() => quotaSafeStorage),
+      // Restored after mount, so server and client render the same first frame.
+      skipHydration: true,
+      partialize: (state): MigrationData => ({
+        files: state.files,
+        skipped: state.skipped,
+        migrationGoal: state.migrationGoal,
+        provider: state.provider,
+        analysisResult: state.analysisResult,
+        migrationPlan: state.migrationPlan,
+        rewrites: state.rewrites,
+        validations: state.validations,
+        agentLog: state.agentLog,
+      }),
+    },
+  ),
+);
