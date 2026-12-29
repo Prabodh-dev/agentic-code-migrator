@@ -1,0 +1,71 @@
+import { describe, expect, it, vi } from "vitest";
+import { RequestError } from "@/lib/apiClient";
+import { runRewrites, type RewriteRecord, type RewriteResponse } from "@/lib/rewrite";
+
+const files = [
+  { path: "a.js", content: "a" },
+  { path: "b.js", content: "b" },
+  { path: "c.js", content: "c" },
+];
+
+const response = (originalPath: string, path = originalPath): RewriteResponse => ({
+  originalPath,
+  originalName: originalPath,
+  path,
+  rewrittenCode: "x",
+  provider: "ollama",
+  model: "m",
+});
+
+async function run(
+  rewrite: (path: string, controller: AbortController) => Promise<RewriteResponse>,
+  allPaths = files.map((file) => file.path),
+) {
+  const controller = new AbortController();
+  const records: RewriteRecord[] = [];
+  await runRewrites({
+    targets: files,
+    allPaths,
+    provider: "ollama",
+    signal: controller.signal,
+    rewrite: (file) => rewrite(file.path, controller),
+    onStart: vi.fn(),
+    onRecord: (record) => records.push(record),
+  });
+  return records;
+}
+
+describe("runRewrites", () => {
+  it("records a failure and carries on", async () => {
+    const records = await run(async (path) => {
+      if (path === "b.js") throw new RequestError("Output was cut off", 413);
+      return response(path);
+    });
+    expect(records.map((record) => record.status)).toEqual(["done", "failed", "done"]);
+    expect(records[1]).toMatchObject({ error: "Output was cut off", rewrittenCode: "" });
+  });
+
+  it("stops when cancelled", async () => {
+    const records = await run(async (path, controller) => {
+      controller.abort();
+      throw new Error(path);
+    });
+    expect(records).toHaveLength(1);
+    expect(records[0].error).toContain("Cancelled");
+  });
+
+  it("stops at the rate limit", async () => {
+    const records = await run(async () => {
+      throw new RequestError("Rewrite limit reached.", 429);
+    });
+    expect(records).toHaveLength(1);
+  });
+
+  it("does not rename onto another uploaded file", async () => {
+    const records = await run(
+      async (path) => response(path, path.replace(".js", ".ts")),
+      ["a.js", "a.ts", "b.js", "c.js"],
+    );
+    expect(records.map((record) => record.path)).toEqual(["a.js", "b.ts", "c.ts"]);
+  });
+});
