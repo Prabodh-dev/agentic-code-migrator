@@ -7,6 +7,8 @@ export type GenerateRequest = {
   temperature?: number;
   /** Ask for a JSON document instead of free text. */
   json?: boolean;
+  /** Text about as long as the expected answer, so room can be reserved. */
+  expectedOutput?: string;
   signal?: AbortSignal;
 };
 

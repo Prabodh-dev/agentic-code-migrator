@@ -55,6 +55,7 @@ ${content}
 
 Reply with the complete rewritten file and nothing else: no explanations and no markdown.`,
       temperature: 0.2,
+      expectedOutput: content,
       signal: request.signal,
     });
 

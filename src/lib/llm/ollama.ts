@@ -16,14 +16,15 @@ function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3.5);
 }
 
-async function generate({ prompt, temperature = 0.3, json, signal }: GenerateRequest): Promise<string> {
+async function generate(request: GenerateRequest): Promise<string> {
+  const { prompt, temperature = 0.3, json, signal, expectedOutput = "" } = request;
   const { url, model, numCtx, numPredict, timeoutMs } = ollamaConfig();
 
-  // Ollama silently drops the start of a prompt that does not fit, which would
-  // rewrite only part of a file.
-  if (estimateTokens(prompt) > numCtx - 256) {
+  // When the context overflows, Ollama silently drops the oldest text, which
+  // would rewrite only part of a file.
+  if (estimateTokens(prompt) + estimateTokens(expectedOutput) > numCtx - 256) {
     throw new LlmError(
-      "The input is too large for the current context size. Raise OLLAMA_NUM_CTX or use a smaller file.",
+      "The file is too large for the current context size. Raise OLLAMA_NUM_CTX or use a smaller file.",
       413,
     );
   }

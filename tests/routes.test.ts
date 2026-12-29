@@ -141,7 +141,8 @@ describe("migrate", () => {
 
   it("refuses input that would not fit the context window", async () => {
     vi.stubEnv("OLLAMA_NUM_CTX", "1024");
-    const response = await migrate(post({ ...rewrite, content: "x".repeat(5000) }));
+    // The prompt alone would fit; the prompt plus a rewrite of it would not.
+    const response = await migrate(post({ ...rewrite, content: "x".repeat(1800) }));
     expect(response.status).toBe(413);
     expect(fetchMock).not.toHaveBeenCalled();
   });
