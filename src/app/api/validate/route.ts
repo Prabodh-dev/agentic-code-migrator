@@ -1,121 +1,124 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  ApiError,
+  assertWithinLimits,
+  errorResponse,
+  goalSchema,
+  readBody,
+} from "@/lib/api/respond";
+import { headAndTail } from "@/lib/excerpt";
+import { byteLength, isSafePath, isSupportedPath, MAX_REWRITE_BYTES } from "@/lib/limits";
+import { generateJson } from "@/lib/llm/json";
+import { ollamaProvider } from "@/lib/llm/ollama";
+import { LlmError } from "@/lib/llm/types";
+import { reviewNotes } from "@/lib/schemas";
+import { findLeftovers } from "@/lib/validation/leftovers";
+import { scoreFile } from "@/lib/validation/score";
+import { checkSyntax } from "@/lib/validation/syntax";
+import type { ValidationResult } from "@/lib/validation/types";
 
-type ValidateRequestBody = {
-  fileName?: string;
-  rewrittenCode?: string;
-  originalCode?: string;
-  migrationGoal?: string;
-};
+const requestSchema = z.object({
+  path: z.string(),
+  originalPath: z.string(),
+  originalContent: z.string(),
+  rewrittenContent: z.string(),
+  migrationGoal: goalSchema,
+});
 
-type ValidationResult = {
-  fileName: string;
-  passed: boolean;
-  score: number;
-  issues: string[];
-  summary: string;
-};
-
-type OllamaResponse = {
-  response?: string;
-};
-
-const OLLAMA_API = process.env.OLLAMA_API || "http://localhost:11434";
-const MODEL = "codellama:7b";
-
-/**
- * Sends a prompt to Ollama and returns the generated response text.
- */
-async function callOllama(prompt: string): Promise<string> {
-  try {
-    const response = await fetch(`${OLLAMA_API}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: MODEL,
-        prompt,
-        stream: false,
-        temperature: 0.3,
-      }),
-    });
-
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Ollama request failed with ${response.status}: ${errorText || response.statusText}`,
-      );
-    }
-
-    const data = (await response.json()) as OllamaResponse;
-    return data.response ?? "";
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    throw new Error(
-      `Ollama connection failed. Make sure Ollama is running. ${message}`,
-    );
-  }
-}
+const SHAPE = '{"issues": ["string"], "summary": "string"}';
+const EXCERPT_CHARS = 5000;
 
 /**
- * Handles validation requests for rewritten files.
+ * The model's opinion. It is optional: validation works without it.
  */
-export async function POST(req: NextRequest): Promise<NextResponse> {
+async function reviewWithModel(
+  original: string,
+  rewritten: string,
+  goal: string,
+  signal: AbortSignal,
+) {
   try {
-    const body = (await req.json()) as ValidateRequestBody;
-    const fileName = body.fileName;
-    const rewrittenCode = body.rewrittenCode;
-    const originalCode = body.originalCode;
-    const migrationGoal = body.migrationGoal ?? "";
-
-    if (!fileName || !rewrittenCode || !originalCode) {
-      return NextResponse.json(
-        { error: "Missing fileName, rewrittenCode, or originalCode" },
-        { status: 400 },
-      );
-    }
-
-    const prompt = `Validate this migrated code. Migration goal: "${migrationGoal}"
+    return await generateJson(
+      ollamaProvider(),
+      {
+        prompt: `Review a migrated file. Goal: ${JSON.stringify(goal)}
+Long files are shortened in the middle; do not report that as a problem.
 
 Original:
 \`\`\`
-${originalCode.slice(0, 300)}
+${headAndTail(original, EXCERPT_CHARS)}
 \`\`\`
 
 Rewritten:
 \`\`\`
-${rewrittenCode.slice(0, 300)}
+${headAndTail(rewritten, EXCERPT_CHARS)}
 \`\`\`
 
-Check for:
-1. Syntax errors
-2. Missing imports
-3. Incomplete migration (leftover old patterns)
-4. Breaking changes
+List missing imports, changed behaviour and unfinished migration. Use an empty list if there are none.
+Respond with JSON of this shape: ${SHAPE}`,
+        signal,
+      },
+      reviewNotes,
+      SHAPE,
+    );
+  } catch (error) {
+    if (error instanceof LlmError) return { unavailable: error.message };
+    throw error;
+  }
+}
 
-Respond only with JSON (no markdown):
-{
-  "fileName": "${fileName}",
-  "passed": true|false,
-  "score": 0-100,
-  "issues": ["issue1", "issue2"],
-  "summary": "brief assessment"
-}`;
+export async function POST(request: Request): Promise<NextResponse> {
+  try {
+    const { path, originalPath, originalContent, rewrittenContent, migrationGoal } =
+      await readBody(request, requestSchema);
 
-    const responseText = await callOllama(prompt);
-    const jsonMatch = responseText.match(/\{[\s\S]*\}/);
-
-    if (!jsonMatch) {
-      throw new Error("Failed to parse validation as JSON");
+    assertWithinLimits([{ path: originalPath, content: originalContent }]);
+    if (!isSafePath(path) || !isSupportedPath(path)) {
+      throw new ApiError("Invalid path for the rewritten file.");
+    }
+    if (byteLength(rewrittenContent) > MAX_REWRITE_BYTES) {
+      throw new ApiError("The rewritten file is too large to validate.", 413);
     }
 
-    const validation = JSON.parse(jsonMatch[0]) as ValidationResult;
-    return NextResponse.json(validation);
+    const empty = rewrittenContent.trim() === "";
+    const syntax = checkSyntax(path, rewrittenContent);
+    const leftovers = findLeftovers(path, rewrittenContent, migrationGoal);
+    const review = empty
+      ? { issues: [], summary: "" }
+      : await reviewWithModel(originalContent, rewrittenContent, migrationGoal, request.signal);
+
+    const notes =
+      "unavailable" in review ? [] : review.issues.filter((issue) => issue.trim() !== "");
+    const { score, passed } = scoreFile({
+      empty,
+      syntaxErrors: syntax.errors.length,
+      leftovers: leftovers.length,
+      modelNotes: notes.length,
+    });
+
+    const headline = empty
+      ? "The rewritten file is empty."
+      : syntax.errors.length > 0
+        ? "Syntax errors found."
+        : syntax.checked
+          ? "Syntax check passed."
+          : "No syntax check for this file type.";
+
+    const result: ValidationResult = {
+      path,
+      passed,
+      score,
+      syntaxChecked: syntax.checked,
+      issues: [...(empty ? ["Empty output"] : []), ...syntax.errors, ...leftovers],
+      notes,
+      summary:
+        "unavailable" in review
+          ? `${headline} Model review skipped: ${review.unavailable}`
+          : `${headline} ${review.summary}`.trim(),
+    };
+    return NextResponse.json(result);
   } catch (error) {
-    console.error("Validation request failed:", error);
-    return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "Validation failed",
-      },
-      { status: 500 },
-    );
+    return errorResponse("validate", error);
   }
 }
