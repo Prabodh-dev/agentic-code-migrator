@@ -12,8 +12,10 @@ It runs on your own machine. Analysis, planning and review use a local model thr
 | -------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | Analyze  | Line and import counts, language, complexity, key patterns, effort estimate                                | Patterns that matter for your goal, and a short summary  |
 | Plan     | Matching the file names in the plan to your uploaded paths                                                 | The ordered steps, based on each file's imports and first lines |
-| Rewrite  | New file names for TypeScript goals, chosen after seeing the output, stripping markdown from the answer, rejecting empty or cut off output | The new file contents                                    |
+| Rewrite  | Which files are rewritten, TypeScript file names (picked from the output), removing markdown, rejecting empty or cut off output | The new file contents                                    |
 | Validate | Syntax check, leftover pattern rules, pass or fail, score                                                  | Optional notes                                           |
+
+By default only code files (`ts`, `tsx`, `js`, `jsx`, `mjs`, `cjs`, `mts`, `cts`) are rewritten. JSON, CSS and Markdown files are analyzed and given to the planner, then left as they are and listed in the report as not changed. A checkbox on the rewrite page includes them.
 
 Files are rewritten one at a time. If one fails, the others carry on and you can retry it. Cancel stops the current request and the run.
 
@@ -67,7 +69,7 @@ For a production build, run `pnpm build` and then `pnpm start`.
 1. Drop files or folders on the first page, or use the folder picker. To try it out, choose the [`examples/legacy-app`](examples/legacy-app) folder.
 2. Describe the goal or pick a preset.
 3. Run the analysis, then generate the plan.
-4. Choose a provider and rewrite.
+4. Choose a provider and rewrite. Only code files are rewritten unless you tick "Also rewrite JSON, CSS and Markdown files", which is off by default because it can break configuration files.
 5. Validate the results.
 6. Download the zip. It keeps your folder structure, contains only the files that were rewritten, and includes `MIGRATION_REPORT.md`.
 
@@ -156,7 +158,6 @@ examples/legacy-app/      sample input
 - Small local models make mistakes. Review every rewritten file before using it.
 - The syntax check does not check types, and nothing runs or tests the migrated code.
 - Files are rewritten one at a time, and each rewrite sees only its own file and the plan notes, so imports between files can drift.
-- Every uploaded file is rewritten, including JSON, CSS and Markdown.
 - Renaming a file does not update configuration such as `package.json` entry points.
 - Very large sessions may not fit in `sessionStorage`. The app warns you, and results then last only until a reload.
 

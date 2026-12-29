@@ -2,6 +2,7 @@ import { errorMessage, RequestError } from "./apiClient";
 import { baseName, type SourceFile } from "./files";
 import type { ProviderId } from "./llm/types";
 import { avoidCollision } from "./rename";
+import { selectForRewrite } from "./selection";
 
 export type RewriteRecord = {
   originalPath: string;
@@ -19,12 +20,13 @@ export type RewriteResponse = Omit<RewriteRecord, "status" | "error">;
 
 type RunOptions = {
   targets: SourceFile[];
+  includeOtherFiles: boolean;
   /** Uploaded paths plus the new paths of files rewritten earlier. */
   takenPaths: string[];
   provider: ProviderId;
   signal: AbortSignal;
   rewrite: (file: SourceFile, signal: AbortSignal) => Promise<RewriteResponse>;
-  onStart: (file: SourceFile, index: number) => void;
+  onStart: (file: SourceFile, index: number, total: number) => void;
   onRecord: (record: RewriteRecord) => void;
 };
 
@@ -36,10 +38,11 @@ export async function runRewrites(options: RunOptions): Promise<void> {
   const { targets, takenPaths, provider, signal, rewrite, onStart, onRecord } = options;
 
   const taken = new Set(takenPaths);
+  const { selected } = selectForRewrite(targets, options.includeOtherFiles);
 
-  for (const [index, file] of targets.entries()) {
+  for (const [index, file] of selected.entries()) {
     if (signal.aborted) return;
-    onStart(file, index);
+    onStart(file, index, selected.length);
 
     try {
       const response = await rewrite(file, signal);

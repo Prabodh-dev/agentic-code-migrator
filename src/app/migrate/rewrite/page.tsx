@@ -11,6 +11,7 @@ import { downloadBlob, downloadZip } from "@/lib/download";
 import { migratedRecords } from "@/lib/export/report";
 import { baseName, type SourceFile } from "@/lib/files";
 import { runRewrites, type RewriteRecord, type RewriteResponse } from "@/lib/rewrite";
+import { selectForRewrite } from "@/lib/selection";
 import { useMigrationStore } from "@/store/migrationStore";
 
 /**
@@ -25,8 +26,10 @@ export default function RewritePage() {
     migrationGoal,
     rewrites,
     provider,
+    includeOtherFiles,
     storageFull,
     setProvider,
+    setIncludeOtherFiles,
     saveRewrite,
     clearRewrites,
     addLog,
@@ -64,6 +67,7 @@ export default function RewritePage() {
 
     await runRewrites({
       targets,
+      includeOtherFiles,
       takenPaths: [
         ...files.map((file) => file.path),
         ...Object.values(rewrites)
@@ -95,8 +99,8 @@ export default function RewritePage() {
           signal,
         );
       },
-      onStart: (file, index) => {
-        setCurrent({ path: file.path, index, total: targets.length });
+      onStart: (file, index, total) => {
+        setCurrent({ path: file.path, index, total });
         addLog(`Rewriting ${file.path}.`);
       },
       onRecord: (record) => {
@@ -127,9 +131,10 @@ export default function RewritePage() {
     return null;
   }
 
-  const records = files.flatMap((file) => (rewrites[file.path] ? [rewrites[file.path]] : []));
+  const { selected, unchanged } = selectForRewrite(files, includeOtherFiles);
+  const records = selected.flatMap((file) => (rewrites[file.path] ? [rewrites[file.path]] : []));
   const succeeded = migratedRecords(session).length;
-  const remaining = files.filter((file) => rewrites[file.path]?.status !== "done");
+  const remaining = selected.filter((file) => rewrites[file.path]?.status !== "done");
   const progress = current ? Math.round((current.index / current.total) * 100) : 0;
 
   return (
@@ -152,7 +157,10 @@ export default function RewritePage() {
             <h1 className="mb-2 text-3xl font-bold text-text">Rewrite Code</h1>
             <p className="text-text-dim">
               Migrating{" "}
-              <span className="text-accent">{files.length} files</span>
+              <span className="text-accent">
+                {selected.length} file{selected.length === 1 ? "" : "s"}
+              </span>
+              {unchanged.length > 0 && `, leaving ${unchanged.length} unchanged`}
             </p>
           </div>
         </motion.div>
@@ -239,6 +247,22 @@ export default function RewritePage() {
           </p>
         </fieldset>
 
+        <div className="mb-6 rounded-xl border border-border bg-surface/60 p-5 backdrop-blur">
+          <label className="flex items-center gap-3 text-sm text-text">
+            <input
+              type="checkbox"
+              checked={includeOtherFiles}
+              disabled={isRewriting}
+              onChange={(event) => setIncludeOtherFiles(event.target.checked)}
+              className="accent-accent"
+            />
+            Also rewrite JSON, CSS and Markdown files
+          </label>
+          <p className="ml-6 mt-1 text-xs text-text-dim">
+            This can break configuration files such as package.json or tsconfig.json.
+          </p>
+        </div>
+
         {records.length === 0 && !isRewriting ? (
           <motion.div
             initial={{ opacity: 0 }}
@@ -246,13 +270,16 @@ export default function RewritePage() {
             className="rounded-xl border border-border bg-surface/60 p-8 text-center backdrop-blur"
           >
             <p className="mb-6 text-text-dim">
-              Ready to rewrite {files.length} files?
+              {selected.length > 0
+                ? `Ready to rewrite ${selected.length} file${selected.length === 1 ? "" : "s"}?`
+                : "There are no code files to rewrite."}
             </p>
             <motion.button
               onClick={startRewrite}
+              disabled={selected.length === 0}
               whileHover={{ scale: 1.05 }}
               whileTap={{ scale: 0.95 }}
-              className="inline-flex items-center gap-2 rounded-lg bg-accent px-8 py-4 font-semibold text-white transition-colors hover:bg-accent-dim"
+              className="inline-flex items-center gap-2 rounded-lg bg-accent px-8 py-4 font-semibold text-white transition-colors hover:bg-accent-dim disabled:cursor-not-allowed disabled:opacity-50"
             >
               Start Rewriting
               <Loader size={16} />

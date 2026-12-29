@@ -25,6 +25,7 @@ async function run(
   const records: RewriteRecord[] = [];
   await runRewrites({
     targets: files,
+    includeOtherFiles: false,
     takenPaths,
     provider: "ollama",
     signal: controller.signal,
@@ -36,6 +37,27 @@ async function run(
 }
 
 describe("runRewrites", () => {
+  it("skips non-code files unless asked", async () => {
+    const targets = [...files, { path: "package.json", content: "{}" }];
+    const rewrittenWith = async (includeOtherFiles: boolean) => {
+      const seen: Array<[string, number]> = [];
+      await runRewrites({
+        targets,
+        includeOtherFiles,
+        takenPaths: [],
+        provider: "ollama",
+        signal: new AbortController().signal,
+        rewrite: async (file) => response(file.path),
+        onStart: (file, _, total) => seen.push([file.path, total]),
+        onRecord: vi.fn(),
+      });
+      return seen;
+    };
+
+    expect(await rewrittenWith(false)).toEqual([["a.js", 3], ["b.js", 3], ["c.js", 3]]);
+    expect(await rewrittenWith(true)).toHaveLength(4);
+  });
+
   it("records a failure and carries on", async () => {
     const records = await run(async (path) => {
       if (path === "b.js") throw new RequestError("Output was cut off", 413);

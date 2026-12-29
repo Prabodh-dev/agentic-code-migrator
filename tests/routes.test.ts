@@ -202,6 +202,7 @@ describe("a .js file with JSX", () => {
       migrationGoal: goal,
       files: [source],
       skipped: [],
+      includeOtherFiles: false,
       rewrites: { [source.path]: { ...rewritten, status: "done" } },
       validations: { [source.path]: result },
       analysisResult: null,

@@ -28,6 +28,8 @@ type MigrationData = {
   skipped: SkippedFile[];
   migrationGoal: string;
   provider: ProviderId;
+  /** Whether JSON, CSS and Markdown files are rewritten too. */
+  includeOtherFiles: boolean;
   analysisResult: AnalysisResult | null;
   migrationPlan: MigrationPlan | null;
   /** Both keyed by the original path. */
@@ -41,6 +43,7 @@ type MigrationStore = MigrationData & {
   storageFull: boolean;
   startMigration: (files: SourceFile[], skipped: SkippedFile[], goal: string) => void;
   setProvider: (provider: ProviderId) => void;
+  setIncludeOtherFiles: (include: boolean) => void;
   setAnalysisResult: (result: AnalysisResult | null) => void;
   setMigrationPlan: (plan: MigrationPlan | null) => void;
   clearRewrites: () => void;
@@ -58,6 +61,7 @@ const emptyData: MigrationData = {
   skipped: [],
   migrationGoal: "",
   provider: "ollama",
+  includeOtherFiles: false,
   analysisResult: null,
   migrationPlan: null,
   rewrites: {},
@@ -100,6 +104,7 @@ export const useMigrationStore = create<MigrationStore>()(
           storageFull: false,
         })),
       setProvider: (provider) => set({ provider }),
+      setIncludeOtherFiles: (includeOtherFiles) => set({ includeOtherFiles }),
       setAnalysisResult: (analysisResult) =>
         set({ analysisResult, migrationPlan: null, rewrites: {}, validations: {} }),
       setMigrationPlan: (migrationPlan) => set({ migrationPlan, rewrites: {}, validations: {} }),
@@ -129,6 +134,7 @@ export const useMigrationStore = create<MigrationStore>()(
         skipped: state.skipped,
         migrationGoal: state.migrationGoal,
         provider: state.provider,
+        includeOtherFiles: state.includeOtherFiles,
         analysisResult: state.analysisResult,
         migrationPlan: state.migrationPlan,
         rewrites: state.rewrites,
