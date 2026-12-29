@@ -1,141 +1,79 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { clientKey, takeToken } from "@/lib/api/rateLimit";
+import {
+  ApiError,
+  assertWithinLimits,
+  errorResponse,
+  goalSchema,
+  readBody,
+} from "@/lib/api/respond";
+import { rateLimitPerHour } from "@/lib/config";
+import { baseName } from "@/lib/files";
+import { cleanCode } from "@/lib/llm/clean";
+import { getProvider } from "@/lib/llm";
+import { LlmError, PROVIDER_IDS } from "@/lib/llm/types";
+import { renamedPath } from "@/lib/rename";
 
-type MigrateRequestBody = {
-  fileName?: string;
-  fileContent?: string;
-  migrationGoal?: string;
-  context?: string;
-};
+const requestSchema = z.object({
+  path: z.string(),
+  content: z.string().min(1),
+  migrationGoal: goalSchema,
+  context: z.string().max(4000).default(""),
+  provider: z.enum(PROVIDER_IDS).default("ollama"),
+});
 
-type MigrateResponseBody = {
-  fileName: string;
-  originalFileName: string;
-  originalCode: string;
-  rewrittenCode: string;
-  success: true;
-};
-
-type OllamaResponse = {
-  response?: string;
-};
-
-const OLLAMA_API = process.env.OLLAMA_API || "http://localhost:11434";
-const MODEL = "codellama:7b";
-
-/**
- * Sends a prompt to Ollama and returns the generated response text.
- */
-async function callOllama(prompt: string): Promise<string> {
+export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const response = await fetch(`${OLLAMA_API}/api/generate`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: MODEL,
-        prompt,
-        stream: false,
-        temperature: 0.5,
-      }),
+    const retryAfter = takeToken(clientKey(request.headers), rateLimitPerHour());
+    if (retryAfter > 0) {
+      const minutes = Math.ceil(retryAfter / 60);
+      const response = errorResponse(
+        "migrate",
+        new ApiError(`Rewrite limit reached. Try again in ${minutes} minutes.`, 429),
+      );
+      response.headers.set("Retry-After", String(retryAfter));
+      return response;
+    }
+
+    const body = await readBody(request, requestSchema);
+    const { path, content, migrationGoal, context } = body;
+    assertWithinLimits([{ path, content }]);
+
+    const newPath = renamedPath(path, migrationGoal);
+    const provider = getProvider(body.provider);
+
+    const answer = await provider.generate({
+      prompt: `Rewrite this file for the following goal: ${JSON.stringify(migrationGoal)}
+
+File: ${path}${newPath === path ? "" : ` (will be saved as ${newPath})`}
+Plan notes: ${context || "none"}
+
+\`\`\`
+${content}
+\`\`\`
+
+Reply with the complete rewritten file and nothing else: no explanations and no markdown.`,
+      temperature: 0.2,
+      signal: request.signal,
     });
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Ollama request failed with ${response.status}: ${errorText || response.statusText}`,
-      );
+    let rewrittenCode: string;
+    try {
+      rewrittenCode = cleanCode(answer, path);
+    } catch {
+      throw new LlmError("The model returned no code.");
     }
 
-    const data = (await response.json()) as OllamaResponse;
-    return data.response ?? "";
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Unknown error";
-    throw new Error(
-      `Ollama connection failed. Make sure Ollama is running. ${message}`,
-    );
-  }
-}
-
-/**
- * Returns a migrated file name when the migration targets TypeScript.
- */
-function getNewFileName(
-  originalFileName: string,
-  migrationGoal: string,
-): string {
-  const lowerGoal = migrationGoal.toLowerCase();
-  const isTypeScriptMigration =
-    lowerGoal.includes("typescript") || lowerGoal.includes("to ts");
-
-  if (isTypeScriptMigration) {
-    if (originalFileName.endsWith(".js")) {
-      return originalFileName.replace(/\.js$/, ".ts");
-    }
-
-    if (originalFileName.endsWith(".jsx")) {
-      return originalFileName.replace(/\.jsx$/, ".tsx");
-    }
-
-    if (originalFileName.endsWith(".mjs")) {
-      return originalFileName.replace(/\.mjs$/, ".mts");
-    }
-
-    if (originalFileName.endsWith(".cjs")) {
-      return originalFileName.replace(/\.cjs$/, ".cts");
-    }
-  }
-
-  return originalFileName;
-}
-
-/**
- * Handles single-file rewrite requests.
- */
-export async function POST(req: NextRequest): Promise<NextResponse> {
-  try {
-    const body = (await req.json()) as MigrateRequestBody;
-    const fileName = body.fileName;
-    const fileContent = body.fileContent;
-    const migrationGoal = body.migrationGoal ?? "";
-    const context = body.context ?? "";
-
-    if (!fileName || !fileContent) {
-      return NextResponse.json(
-        { error: "Missing fileName or fileContent" },
-        { status: 400 },
-      );
-    }
-
-    const newFileName = getNewFileName(fileName, migrationGoal);
-
-    const prompt = `Rewrite this file for: "${migrationGoal}"
-
-File: ${fileName}
-\`\`\`
-${fileContent}
-\`\`\`
-
-Context: ${context}
-
-Output only the rewritten code, without explanations or markdown.`;
-
-    const rewrittenCode = await callOllama(prompt);
-
-    const response: MigrateResponseBody = {
-      fileName: newFileName,
-      originalFileName: fileName,
-      originalCode: fileContent,
+    return NextResponse.json({
+      originalPath: path,
+      originalName: baseName(path),
+      path: newPath,
       rewrittenCode,
-      success: true,
-    };
-
-    return NextResponse.json(response);
+      provider: provider.id,
+      model: provider.model,
+    });
   } catch (error) {
-    console.error("Rewrite request failed:", error);
-    return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "Rewrite failed",
-      },
-      { status: 500 },
-    );
+    return errorResponse("migrate", error);
   }
 }
