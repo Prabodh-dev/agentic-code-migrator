@@ -5,9 +5,10 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { ArrowLeft, ChevronRight, Loader } from "lucide-react";
 import { AnalysisResults } from "@/components/AnalysisResults";
-import { AnalysisResult, useMigrationStore } from "@/store/migrationStore";
-
-type AnalyzeResponse = AnalysisResult;
+import { useHydrated } from "@/hooks/useHydrated";
+import type { AnalysisResult } from "@/lib/analysis/types";
+import { errorMessage, postJson } from "@/lib/apiClient";
+import { useMigrationStore } from "@/store/migrationStore";
 
 /**
  * Displays the analysis step of the migration workflow.
@@ -18,19 +19,19 @@ export default function MigratePage() {
     files,
     migrationGoal,
     analysisResult,
-    setPhase,
     setAnalysisResult,
     addLog,
     agentLog,
   } = useMigrationStore();
+  const hydrated = useHydrated();
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (files.length === 0) {
+    if (hydrated && files.length === 0) {
       router.push("/");
     }
-  }, [files.length, router]);
+  }, [hydrated, files.length, router]);
 
   /**
    * Sends files to the analysis API and stores the result.
@@ -38,35 +39,25 @@ export default function MigratePage() {
   const runAnalyze = async () => {
     setIsAnalyzing(true);
     setError(null);
-    setPhase("analyzing");
     addLog("Starting code analysis.");
 
     try {
       addLog(`Analyzing ${files.length} files.`);
 
-      const response = await fetch("/api/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ files, migrationGoal }),
+      const data = await postJson<AnalysisResult>("/api/analyze", {
+        files,
+        migrationGoal,
       });
-
-      if (!response.ok) {
-        throw new Error(`Analysis failed: ${response.statusText}`);
-      }
-
-      const data = (await response.json()) as AnalyzeResponse;
       addLog(`Found ${data.totalFiles} files.`);
       addLog(`Detected ${data.codePatterns.length} patterns.`);
       addLog(`Complexity: ${data.overallComplexity}.`);
 
       setAnalysisResult(data);
     } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : "Unknown error";
+      const message = errorMessage(requestError);
       setError(message);
       addLog(`Error: ${message}`);
     } finally {
-      setPhase("idle");
       setIsAnalyzing(false);
     }
   };

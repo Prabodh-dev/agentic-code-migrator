@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Sample input for the app, deliberately written in an old style.
+    "examples/**",
   ]),
 ]);
 

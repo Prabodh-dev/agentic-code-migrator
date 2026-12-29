@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { ArrowRight, Code2, FileCode2, Upload, X, Zap } from "lucide-react";
-import { UploadedFile, useMigrationStore } from "@/store/migrationStore";
+import { ollamaProblem, useProviders } from "@/hooks/useProviders";
+import { collectDropped, toIncoming } from "@/lib/dropped";
+import type { SourceFile } from "@/lib/files";
+import { MAX_FILES, MAX_GOAL_CHARS, SUPPORTED_EXTENSIONS } from "@/lib/limits";
+import { MIGRATION_PRESETS } from "@/lib/presets";
+import { intakeFiles, type IncomingFile, type SkippedFile } from "@/lib/upload";
+import { useMigrationStore } from "@/store/migrationStore";
 
 type Particle = {
   id: number;
@@ -14,14 +20,6 @@ type Particle = {
   xOffset: number;
   duration: number;
 };
-
-const MIGRATION_PRESETS = [
-  "Convert React class components to functional components with hooks",
-  "Migrate from JavaScript to TypeScript",
-  "Upgrade from React Router v5 to v6",
-  "Migrate from Webpack to Vite",
-  "Convert CommonJS require() to ES module imports",
-];
 
 /**
  * Renders the animated background layers for the home page.
@@ -114,32 +112,25 @@ function AnimatedCodeBackground() {
  */
 export default function HomePage() {
   const router = useRouter();
-  const { setFiles, setMigrationGoal } = useMigrationStore();
-  const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
+  const startMigration = useMigrationStore((state) => state.startMigration);
+  const providers = useProviders();
+  const [uploadedFiles, setUploadedFiles] = useState<SourceFile[]>([]);
+  const [skippedFiles, setSkippedFiles] = useState<SkippedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [goalInput, setGoalInput] = useState("");
   const [hoveredPreset, setHoveredPreset] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
+  // Reads are queued so two quick drops cannot overwrite each other.
+  const selection = useRef<SourceFile[]>([]);
+  const queue = useRef(Promise.resolve());
 
-  const readFiles = useCallback(async (fileList: FileList) => {
-    const selectedFiles = Array.from(fileList);
-    const results: UploadedFile[] = [];
-    const allowedExtensions = /\.(ts|tsx|js|jsx|mjs|cjs|json|css|md)$/;
-
-    for (const file of selectedFiles) {
-      if (!allowedExtensions.test(file.name)) {
-        continue;
-      }
-
-      const content = await file.text();
-      results.push({ name: file.name, content, path: file.name });
-    }
-
-    setUploadedFiles((previousFiles) => {
-      const existingNames = new Set(previousFiles.map((file) => file.name));
-      const uniqueFiles = results.filter(
-        (file) => !existingNames.has(file.name),
-      );
-      return [...previousFiles, ...uniqueFiles];
+  const addFiles = useCallback((incoming: IncomingFile[]) => {
+    queue.current = queue.current.then(async () => {
+      const { files, skipped } = await intakeFiles(selection.current, incoming);
+      selection.current = files;
+      setUploadedFiles(files);
+      setSkippedFiles(skipped);
     });
   }, []);
 
@@ -147,26 +138,22 @@ export default function HomePage() {
     (event: React.DragEvent<HTMLDivElement>) => {
       event.preventDefault();
       setIsDragging(false);
-      void readFiles(event.dataTransfer.files);
+      void collectDropped(event.dataTransfer).then(addFiles);
     },
-    [readFiles],
+    [addFiles],
   );
 
   const handleFileInput = useCallback(
     (event: React.ChangeEvent<HTMLInputElement>) => {
-      const files = event.target.files;
-      if (files) {
-        void readFiles(files);
-      }
+      addFiles(Array.from(event.target.files ?? [], (file) => toIncoming(file)));
       event.target.value = "";
     },
-    [readFiles],
+    [addFiles],
   );
 
-  const removeFile = useCallback((name: string) => {
-    setUploadedFiles((previousFiles) =>
-      previousFiles.filter((file) => file.name !== name),
-    );
+  const removeFile = useCallback((path: string) => {
+    selection.current = selection.current.filter((file) => file.path !== path);
+    setUploadedFiles(selection.current);
   }, []);
 
   const handleStart = useCallback(() => {
@@ -175,12 +162,12 @@ export default function HomePage() {
       return;
     }
 
-    setFiles(uploadedFiles);
-    setMigrationGoal(trimmedGoal);
+    startMigration(uploadedFiles, skippedFiles, trimmedGoal);
     router.push("/migrate");
-  }, [goalInput, router, setFiles, setMigrationGoal, uploadedFiles]);
+  }, [goalInput, router, skippedFiles, startMigration, uploadedFiles]);
 
   const canStart = uploadedFiles.length > 0 && goalInput.trim().length > 0;
+  const ollamaHint = ollamaProblem(providers);
 
   return (
     <main className="relative z-10 flex min-h-screen flex-col items-center justify-center px-6 py-16">
@@ -243,7 +230,7 @@ export default function HomePage() {
               setIsDragging(true);
             }}
             onDragLeave={() => setIsDragging(false)}
-            onClick={() => document.getElementById("file-input")?.click()}
+            onClick={() => fileInput.current?.click()}
             className={`group relative cursor-pointer overflow-hidden rounded-2xl border-2 border-dashed p-12 text-center transition-all ${
               isDragging
                 ? "scale-105 border-accent bg-accent/15"
@@ -257,10 +244,10 @@ export default function HomePage() {
             />
 
             <input
-              id="file-input"
+              ref={fileInput}
               type="file"
               multiple
-              accept=".ts,.tsx,.js,.jsx,.mjs,.cjs,.json,.css,.md"
+              accept={SUPPORTED_EXTENSIONS.map((extension) => `.${extension}`).join(",")}
               onChange={handleFileInput}
               className="hidden"
             />
@@ -274,14 +261,51 @@ export default function HomePage() {
                 <Upload size={36} className="mx-auto text-accent" />
               </motion.div>
               <p className="mb-2 text-lg font-semibold text-text">
-                Drop your code files here
+                Drop your code files or folders here
               </p>
               <p className="text-sm text-text-dim">
-                Or click to browse. Supported files include ts, tsx, js, jsx,
-                json, css, and md.
+                Or click to browse. Supports {SUPPORTED_EXTENSIONS.join(", ")}. Up
+                to {MAX_FILES} files, 200 KB each, 1 MB in total.
               </p>
             </div>
           </motion.div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => folderInput.current?.click()}
+              className="rounded-lg border border-border px-4 py-2 text-sm text-text transition-colors hover:border-accent hover:text-accent"
+            >
+              Choose a folder
+            </button>
+            <input
+              ref={folderInput}
+              type="file"
+              onChange={handleFileInput}
+              className="hidden"
+              {...{ webkitdirectory: "" }}
+            />
+            {providers && (
+              <p role="status" className={`text-xs ${ollamaHint ? "text-warning" : "text-success"}`}>
+                {ollamaHint ?? `Ollama ready with ${providers.ollama.model}`}
+              </p>
+            )}
+          </div>
+
+          {skippedFiles.length > 0 && (
+            <div className="rounded-2xl border border-warning/30 bg-warning/10 p-4">
+              <p className="mb-2 text-sm font-semibold text-warning">
+                Skipped {skippedFiles.length} file{skippedFiles.length === 1 ? "" : "s"}
+              </p>
+              <ul className="max-h-40 space-y-1 overflow-y-auto font-mono text-xs text-text-dim">
+                {skippedFiles.map((entry, index) => (
+                  <li key={`${entry.path}-${index}`} className="break-all">
+                    {entry.path}: {entry.reason}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {uploadedFiles.length > 0 && (
             <motion.div
@@ -305,7 +329,7 @@ export default function HomePage() {
               <div className="space-y-2">
                 {uploadedFiles.map((file, index) => (
                   <motion.div
-                    key={file.name}
+                    key={file.path}
                     initial={{ opacity: 0, x: -20 }}
                     animate={{ opacity: 1, x: 0 }}
                     transition={{ delay: index * 0.05 }}
@@ -319,11 +343,12 @@ export default function HomePage() {
                         <FileCode2 size={14} className="text-accent" />
                       </motion.div>
                       <span className="font-mono text-sm text-text">
-                        {file.name}
+                        {file.path}
                       </span>
                     </div>
                     <motion.button
-                      onClick={() => removeFile(file.name)}
+                      onClick={() => removeFile(file.path)}
+                      aria-label={`Remove ${file.path}`}
                       whileHover={{ scale: 1.2 }}
                       whileTap={{ scale: 0.9 }}
                       className="opacity-0 transition-opacity text-text-dim hover:text-danger group-hover:opacity-100"
@@ -350,6 +375,7 @@ export default function HomePage() {
               onChange={(event) => setGoalInput(event.target.value)}
               placeholder="For example, convert all class components to functional components with hooks"
               rows={3}
+              maxLength={MAX_GOAL_CHARS}
               whileFocus={{ scale: 1.02 }}
               className="w-full resize-none rounded-xl border border-border bg-surface/80 px-5 py-4 font-sans text-sm text-text placeholder-text-dim backdrop-blur transition-all focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
             />
@@ -415,7 +441,8 @@ export default function HomePage() {
             transition={{ delay: 0.6 }}
             className="mt-8 text-center text-xs text-text-dim"
           >
-            Powered by Ollama. All processing runs locally on your machine.
+            Runs on your machine with Ollama. Files are sent to Anthropic only if you choose the
+            Claude API for the rewrite step.
           </motion.p>
         </div>
       </div>

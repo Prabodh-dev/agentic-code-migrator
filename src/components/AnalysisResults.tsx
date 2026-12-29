@@ -2,7 +2,7 @@
 
 import { motion } from "framer-motion";
 import { AlertCircle, CheckCircle, TrendingUp, Zap } from "lucide-react";
-import { AnalysisResult } from "@/store/migrationStore";
+import type { AnalysisResult } from "@/lib/analysis/types";
 
 const complexityColors = {
   low: "text-success",
@@ -103,7 +103,7 @@ export function AnalysisResults({ result }: AnalysisResultsProps) {
             </div>
             <CheckCircle size={20} className="text-success" />
           </div>
-          <p className="text-text-dim text-xs">Estimated time</p>
+          <p className="text-text-dim text-xs">Manual migration and review</p>
         </motion.div>
       </div>
 
@@ -115,6 +115,9 @@ export function AnalysisResults({ result }: AnalysisResultsProps) {
           <AlertCircle size={18} className="text-accent" />
           Code Patterns Detected
         </h3>
+        {result.summary && (
+          <p className="mb-4 text-sm text-text-dim">{result.summary}</p>
+        )}
         <div className="flex flex-wrap gap-2">
           {result.codePatterns.map((pattern, i) => (
             <motion.div
@@ -135,7 +138,7 @@ export function AnalysisResults({ result }: AnalysisResultsProps) {
         <div className="space-y-3 max-h-96 overflow-y-auto">
           {result.filesAnalyzed.map((file, idx) => (
             <motion.div
-              key={file.name}
+              key={file.path}
               initial={{ opacity: 0, x: -20 }}
               animate={{ opacity: 1, x: 0 }}
               transition={{ delay: 0.4 + idx * 0.05 }}
@@ -144,10 +147,10 @@ export function AnalysisResults({ result }: AnalysisResultsProps) {
               <div className="flex items-start justify-between mb-3">
                 <div>
                   <p className="font-mono text-sm text-text font-medium">
-                    {file.name}
+                    {file.path}
                   </p>
                   <p className="text-xs text-text-dim mt-1">
-                    {file.lines} lines - {file.language}
+                    {file.lines} lines - {file.language} - {file.imports} imports
                   </p>
                 </div>
                 <span

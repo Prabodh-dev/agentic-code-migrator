@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import {
@@ -10,150 +10,76 @@ import {
   ChevronRight,
   Loader,
 } from "lucide-react";
+import { useHydrated } from "@/hooks/useHydrated";
+import { errorMessage, postJson } from "@/lib/apiClient";
+import { averageScore as average, migratedRecords } from "@/lib/export/report";
+import type { ValidationResult } from "@/lib/validation/types";
 import { useMigrationStore } from "@/store/migrationStore";
-
-type ValidationResult = {
-  fileName: string;
-  passed: boolean;
-  score: number;
-  issues: string[];
-  summary: string;
-};
-
-type ValidationResponse = ValidationResult;
 
 /**
  * Displays the validation step of the workflow.
  */
 export default function ValidatePage() {
   const router = useRouter();
-  const { files, migrationGoal, setPhase, addLog } = useMigrationStore();
-  const [rewrittenFiles] = useState<Map<string, string>>(() => {
-    if (typeof window === "undefined") {
-      return new Map();
-    }
-
-    const storedFiles = window.sessionStorage.getItem("rewrittenFiles");
-    if (!storedFiles) {
-      return new Map();
-    }
-
-    try {
-      const parsed = JSON.parse(storedFiles) as Record<string, string>;
-      return new Map(Object.entries(parsed));
-    } catch {
-      return new Map();
-    }
-  });
-  const [validationResults, setValidationResults] = useState<
-    ValidationResult[]
-  >([]);
+  const session = useMigrationStore();
+  const { files, migrationGoal, validations, saveValidation, clearValidations, addLog } = session;
+  const hydrated = useHydrated();
   const [isValidating, setIsValidating] = useState(false);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
+  const records = migratedRecords(session);
+  const validationResults = records.flatMap((record) =>
+    validations[record.originalPath] ? [validations[record.originalPath]] : [],
+  );
+
   useEffect(() => {
-    if (!migrationGoal) {
+    if (hydrated && records.length === 0) {
       router.push("/migrate/rewrite");
     }
-  }, [migrationGoal, router]);
+  }, [hydrated, records.length, router]);
 
   /**
-   * Validates each rewritten file against the original source file.
+   * Validates each stored rewrite against its original source file.
    */
   const startValidation = async () => {
-    if (rewrittenFiles.size === 0) {
-      setError(
-        "No rewritten files found. Please complete the rewrite step first.",
-      );
-      return;
-    }
-
     setIsValidating(true);
     setError(null);
-    setPhase("validating");
-    setValidationResults([]);
+    clearValidations();
 
-    try {
-      const entries = Array.from(rewrittenFiles.entries());
+    for (const [index, record] of records.entries()) {
+      setCurrentIndex(index);
+      const original = files.find((file) => file.path === record.originalPath);
+      if (!original) continue;
 
-      for (let index = 0; index < entries.length; index += 1) {
-        setCurrentIndex(index);
-        const [fileName, rewrittenCode] = entries[index];
-        const originalFile = files.find((file) => file.name === fileName);
+      addLog(`Validating ${record.path}.`);
 
-        if (!originalFile) {
-          addLog(`Skipping ${fileName}; original file was not found.`);
-          continue;
-        }
-
-        addLog(`Validating ${fileName}.`);
-
-        const response = await fetch("/api/validate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fileName,
-            rewrittenCode,
-            originalCode: originalFile.content,
-            migrationGoal,
-          }),
+      try {
+        const result = await postJson<ValidationResult>("/api/validate", {
+          path: record.path,
+          originalPath: record.originalPath,
+          originalContent: original.content,
+          rewrittenContent: record.rewrittenCode,
+          migrationGoal,
         });
-
-        if (!response.ok) {
-          throw new Error(`Validation failed for ${fileName}`);
-        }
-
-        const result = (await response.json()) as ValidationResponse;
-        setValidationResults((previousResults) => [...previousResults, result]);
-
-        if (result.passed) {
-          addLog(
-            `${fileName} passed validation with a score of ${result.score}%.`,
-          );
-        } else {
-          const issueCount = result.issues.length;
-          addLog(
-            `${fileName} has issues with a score of ${result.score}%. ${issueCount} problem${issueCount === 1 ? "" : "s"}.`,
-          );
-        }
+        saveValidation(record.originalPath, result);
+        addLog(
+          `${record.path} ${result.passed ? "passed" : "failed"} validation with a score of ${result.score}.`,
+        );
+      } catch (requestError) {
+        const message = `${record.path}: ${errorMessage(requestError)}`;
+        setError(message);
+        addLog(`Error: ${message}`);
       }
-
-      addLog("Validation complete.");
-      setPhase("done");
-    } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : "Unknown error";
-      setError(message);
-      addLog(`Error: ${message}`);
-      setPhase("idle");
-    } finally {
-      setIsValidating(false);
     }
+
+    addLog("Validation complete.");
+    setIsValidating(false);
   };
 
-  const passedCount = useMemo(
-    () => validationResults.filter((result) => result.passed).length,
-    [validationResults],
-  );
-
-  const averageScore = useMemo(() => {
-    if (validationResults.length === 0) {
-      return 0;
-    }
-
-    const totalScore = validationResults.reduce(
-      (sum, result) => sum + result.score,
-      0,
-    );
-    return Math.round(totalScore / validationResults.length);
-  }, [validationResults]);
-
-  const issueCount = useMemo(
-    () =>
-      validationResults.reduce((sum, result) => sum + result.issues.length, 0),
-    [validationResults],
-  );
+  const passedCount = validationResults.filter((result) => result.passed).length;
+  const averageScore = average(validationResults) ?? 0;
+  const issueCount = validationResults.reduce((sum, result) => sum + result.issues.length, 0);
 
   return (
     <main className="min-h-screen bg-gradient-to-b from-bg via-bg to-surface/30 px-6 py-8">
@@ -176,7 +102,7 @@ export default function ValidatePage() {
               Validate Migration
             </h1>
             <p className="text-text-dim">
-              Check for errors and incomplete migrations.
+              A syntax check and leftover rules decide the score. Model notes are advisory.
             </p>
           </div>
         </motion.div>
@@ -190,13 +116,11 @@ export default function ValidatePage() {
             <div className="rounded-xl border border-border bg-surface/60 p-6 backdrop-blur">
               <div className="mb-4 flex items-center justify-between">
                 <p className="font-semibold text-text">
-                  Validating file {currentIndex + 1} of {rewrittenFiles.size}
+                  Validating file {currentIndex + 1} of {records.length}
                 </p>
                 <span className="font-mono text-sm text-accent">
-                  {rewrittenFiles.size > 0
-                    ? Math.round(
-                        ((currentIndex + 1) / rewrittenFiles.size) * 100,
-                      )
+                  {records.length > 0
+                    ? Math.round(((currentIndex + 1) / records.length) * 100)
                     : 0}
                   %
                 </span>
@@ -206,7 +130,7 @@ export default function ValidatePage() {
                   className="h-full bg-gradient-to-r from-accent to-accent-dim"
                   initial={{ width: 0 }}
                   animate={{
-                    width: `${rewrittenFiles.size > 0 ? ((currentIndex + 1) / rewrittenFiles.size) * 100 : 0}%`,
+                    width: `${records.length > 0 ? ((currentIndex + 1) / records.length) * 100 : 0}%`,
                   }}
                   transition={{ duration: 0.5 }}
                 />
@@ -232,8 +156,8 @@ export default function ValidatePage() {
             className="rounded-xl border border-border bg-surface/60 p-8 text-center backdrop-blur"
           >
             <p className="mb-6 text-text-dim">
-              Validate {rewrittenFiles.size} rewritten file
-              {rewrittenFiles.size === 1 ? "" : "s"}?
+              Validate {records.length} rewritten file
+              {records.length === 1 ? "" : "s"}?
             </p>
             <motion.button
               onClick={startValidation}
@@ -242,7 +166,7 @@ export default function ValidatePage() {
               className="inline-flex items-center gap-2 rounded-lg bg-accent px-8 py-4 font-semibold text-white transition-colors hover:bg-accent-dim"
             >
               Start Validation
-              <Loader size={16} className="animate-spin" />
+              <Loader size={16} />
             </motion.button>
           </motion.div>
         ) : validationResults.length > 0 ? (
@@ -271,7 +195,7 @@ export default function ValidatePage() {
                   Avg Score
                 </p>
                 <p className="text-3xl font-bold text-accent">
-                  {averageScore}%
+                  {averageScore}
                 </p>
               </motion.div>
 
@@ -291,7 +215,7 @@ export default function ValidatePage() {
             <div className="mb-8 space-y-4">
               {validationResults.map((result, index) => (
                 <motion.div
-                  key={result.fileName}
+                  key={result.path}
                   initial={{ opacity: 0, x: -20 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: index * 0.05 }}
@@ -310,7 +234,7 @@ export default function ValidatePage() {
                       )}
                       <div>
                         <p className="font-mono font-medium text-text">
-                          {result.fileName}
+                          {result.path}
                         </p>
                         <p className="mt-1 text-xs text-text-dim">
                           {result.summary}
@@ -319,7 +243,7 @@ export default function ValidatePage() {
                     </div>
                     <div className="text-right">
                       <p className="text-lg font-bold text-accent">
-                        {result.score}%
+                        {result.score}
                       </p>
                       <p className="text-xs text-text-dim">Score</p>
                     </div>
@@ -333,12 +257,25 @@ export default function ValidatePage() {
                       <ul className="space-y-1">
                         {result.issues.map((issue, issueIndex) => (
                           <li
-                            key={`${result.fileName}-${issueIndex}`}
+                            key={`${result.path}-${issueIndex}`}
                             className="flex items-start gap-2 text-sm text-text-dim"
                           >
                             <span className="mt-1 text-warning">-</span>
                             {issue}
                           </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {result.notes.length > 0 && (
+                    <div className="mt-3 border-t border-white/10 pt-3">
+                      <p className="mb-2 text-xs uppercase tracking-wider font-mono text-text-dim">
+                        Model notes (advisory)
+                      </p>
+                      <ul className="space-y-1 text-sm text-text-dim">
+                        {result.notes.map((note, noteIndex) => (
+                          <li key={`${result.path}-note-${noteIndex}`}>- {note}</li>
                         ))}
                       </ul>
                     </div>
@@ -351,7 +288,16 @@ export default function ValidatePage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 0.5 }}
+              className="space-y-3"
             >
+              {!isValidating && (
+                <button
+                  onClick={() => void startValidation()}
+                  className="w-full rounded-lg border border-border px-6 py-3 font-medium text-text transition-colors hover:border-accent hover:text-accent"
+                >
+                  Validate again
+                </button>
+              )}
               <motion.button
                 onClick={() => router.push("/migrate/export")}
                 whileHover={{ scale: 1.05 }}

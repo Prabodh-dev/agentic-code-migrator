@@ -2,7 +2,6 @@
 node_modules/
 .pnp
 .pnp.js
-pnpm-lock.yaml
 
 # Testing
 coverage/
@@ -20,6 +19,7 @@ build/
 .env
 .env.local
 .env.*.local
+!.env.example
 
 # IDE
 .vscode/

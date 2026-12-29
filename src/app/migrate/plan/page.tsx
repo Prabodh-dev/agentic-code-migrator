@@ -5,9 +5,9 @@ import { useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import { ArrowLeft, ChevronRight, Loader } from "lucide-react";
 import { PlanStepper } from "@/components/PlanStepper";
+import { useHydrated } from "@/hooks/useHydrated";
+import { errorMessage, postJson } from "@/lib/apiClient";
 import { MigrationPlan, useMigrationStore } from "@/store/migrationStore";
-
-type PlanResponse = MigrationPlan;
 
 /**
  * Displays the migration plan step of the workflow.
@@ -15,21 +15,22 @@ type PlanResponse = MigrationPlan;
 export default function PlanPage() {
   const router = useRouter();
   const {
+    files,
     analysisResult,
     migrationGoal,
     migrationPlan,
     setMigrationPlan,
-    setPhase,
     addLog,
   } = useMigrationStore();
+  const hydrated = useHydrated();
   const [isPlanning, setIsPlanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!analysisResult) {
+    if (hydrated && !analysisResult) {
       router.push("/migrate");
     }
-  }, [analysisResult, router]);
+  }, [hydrated, analysisResult, router]);
 
   /**
    * Sends the analysis result to the plan API and stores the response.
@@ -41,37 +42,23 @@ export default function PlanPage() {
 
     setIsPlanning(true);
     setError(null);
-    setPhase("planning");
     addLog("Generating migration plan.");
 
     try {
-      addLog("Analyzing file dependencies.");
-
-      const response = await fetch("/api/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          analysis: analysisResult,
-          migrationGoal,
-        }),
+      const data = await postJson<MigrationPlan>("/api/plan", {
+        files,
+        migrationGoal,
+        codePatterns: analysisResult.codePatterns.slice(0, 50),
       });
-
-      if (!response.ok) {
-        throw new Error(`Plan failed: ${response.statusText}`);
-      }
-
-      const data = (await response.json()) as PlanResponse;
       addLog(`Created ${data.totalSteps} migration steps.`);
       addLog("Plan ready for execution.");
 
       setMigrationPlan(data);
     } catch (requestError) {
-      const message =
-        requestError instanceof Error ? requestError.message : "Unknown error";
+      const message = errorMessage(requestError);
       setError(message);
       addLog(`Error: ${message}`);
     } finally {
-      setPhase("idle");
       setIsPlanning(false);
     }
   };
